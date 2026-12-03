@@ -1,0 +1,4 @@
+# 静态链接 MSVC CRT：生成的 exe 不再依赖 VCRUNTIME140.dll / MSVCP140.dll，
+# 换到新机器 / 新 VPS 时不需要再装 VC++ 运行库。
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]

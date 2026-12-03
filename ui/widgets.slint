@@ -1,0 +1,302 @@
+// JEye - 通用组件
+
+export struct ProcItem {
+    pid: string,
+    label: string,
+}
+
+export struct ClassRowItem {
+    instances: string,
+    mem: string,
+    name: string,
+    clickable: bool,
+}
+
+export struct ArrayRowItem {
+    id: string,
+    len: string,
+    values: string,
+}
+
+export struct AllocRowItem {
+    idx: string,
+    mem: string,
+    name: string,
+}
+
+export struct ThreadRowItem {
+    state: string,
+    cpu: string,
+    cpu-percent: string,
+    name: string,
+    state-color: color,
+    selected: bool,
+}
+
+export struct LabelItem {
+    text: string,
+    frac: float,
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    in property <length> pad-x: 13px;
+    callback clicked;
+
+    height: 28px;
+    min-width: 62px;
+    horizontal-stretch: 0;
+    background: !root.enabled ? #191e26 : (ta.pressed ? #33507f : (root.primary ? #2f6fd0 : (root.active ? #2a3446 : #232a36)));
+    border-width: 1px;
+    border-color: !root.enabled ? #262c36 : (root.primary ? #4a8ae8 : (root.active ? #5ea0ff : #3a4354));
+    border-radius: 5px;
+
+    HorizontalLayout {
+        padding-left: root.pad-x;
+        padding-right: root.pad-x;
+        Text {
+            text: root.text;
+            color: !root.enabled ? #5a6474 : (root.primary ? #ffffff : (root.active ? #8ec2ff : #c8d1e0));
+            font-size: 12px;
+            horizontal-stretch: 1.0;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+}
+
+// 可滚动区域：底层换成 Slint 内建的 Flickable。
+// Flickable 自带鼠标滚轮 / 触摸板滚动（与 interactive 无关），
+// 同时 interactive=false 时鼠标事件仍透传给行内 TouchArea，点击不受影响。
+export component ScrollBox inherits Rectangle {
+    in property <length> content-height: 0px;
+    // 当前滚动偏移，由 Flickable 的 content-y 反推（只读）
+    out property <length> offset: -flick.content-y;
+    out property <bool> scrollable: root.content-height > root.height + 1px;
+    private property <length> max-offset: max(root.content-height - root.height, 0px);
+    private property <length> body-width: root.width - (root.scrollable ? 7px : 0px);
+    clip: true;
+    background: transparent;
+
+    flick := Flickable {
+        x: 0px;
+        y: 0px;
+        width: root.body-width;
+        height: root.height;
+        content-width: root.body-width;
+        content-height: root.content-height;
+        interactive: false;
+        mouse-drag-pan-enabled: false;
+        @children
+    }
+
+    if root.scrollable : Rectangle {
+        x: root.width - 6px;
+        y: 0px;
+        width: 6px;
+        height: root.height;
+        background: #1a1f28;
+        border-radius: 3px;
+
+        Rectangle {
+            x: 1px;
+            width: 4px;
+            height: min(root.height, max(28px, root.height * root.height / max(root.content-height, 1px)));
+            y: min(root.height - self.height,
+                 max(0px, (root.height - self.height) * root.offset / max(root.content-height - root.height, 1px)));
+            background: #3f4a5c;
+            border-radius: 2px;
+        }
+    }
+}
+
+export component HeaderCell inherits Text {
+    color: #5ea0ff;
+    font-size: 11px;
+    font-weight: 700;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component CellText inherits Text {
+    color: #d7dde8;
+    font-size: 11px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+export component ProcSelector inherits Rectangle {
+    in property <[ProcItem]> procs;
+    in property <string> current-label: "(无)";
+    in property <int> current-index: -1;
+    callback selected(int);
+
+    height: 30px;
+    background: #161b23;
+    border-width: 1px;
+    border-color: popup.is-open ? #5ea0ff : #2b323f;
+    border-radius: 5px;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            text: "进程";
+            color: #8892a4;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.current-label;
+            color: #5ea0ff;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-stretch: 1.0;
+            overflow: elide;
+        }
+        Text {
+            text: popup.is-open ? "^" : "v";
+            color: #8892a4;
+            font-size: 9px;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { if (popup.is-open) { popup.close(); } else { popup.show(); } }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: root.width;
+        height: min(260px, root.procs.length * 24px + 10px);
+
+        Rectangle {
+            background: #1b2029;
+            border-width: 1px;
+            border-color: #3a4354;
+            border-radius: 6px;
+            clip: true;
+
+            if root.procs.length == 0 : Rectangle {
+                background: transparent;
+                Text {
+                    text: "未发现 jar 进程";
+                    color: #8892a4;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            ScrollBox {
+                content-height: root.procs.length * 24px + 8px;
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 1px;
+                    for p[i] in root.procs : Rectangle {
+                        height: 24px;
+                        border-radius: 4px;
+                        background: i == root.current-index ? #263449 : (pt.has-hover ? #232b38 : transparent);
+                        Text {
+                            x: 8px;
+                            width: parent.width - 12px;
+                            text: p.label;
+                            color: i == root.current-index ? #8ec2ff : #c8d1e0;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        pt := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.selected(i); popup.close(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component TabBar inherits Rectangle {
+    in-out property <int> current: 0;
+    in property <[string]> titles;
+    callback changed(int);
+
+    height: 32px;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: 4px;
+        for t[i] in root.titles : Rectangle {
+            width: 96px;
+            border-radius: 5px;
+            background: i == root.current ? #263449 : (tabta.has-hover ? #1e2530 : transparent);
+            border-width: 1px;
+            border-color: i == root.current ? #3d6fa8 : transparent;
+
+            Text {
+                text: t;
+                color: i == root.current ? #8ec2ff : #8892a4;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            tabta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.current = i; root.changed(i); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1.0; background: transparent; }
+    }
+}
+
+export component MetricCard inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: #5ea0ff;
+
+    horizontal-stretch: 1.0;
+    height: 58px;
+    background: #1b2029;
+    border-width: 1px;
+    border-color: #2b323f;
+    border-radius: 6px;
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 3px;
+        Text {
+            text: root.label;
+            color: #8892a4;
+            font-size: 11px;
+        }
+        Text {
+            text: root.value;
+            color: root.value-color;
+            font-size: 17px;
+            font-weight: 700;
+        }
+    }
+}
+
+export component PanelBox inherits Rectangle {
+    background: #1b2029;
+    border-width: 1px;
+    border-color: #2b323f;
+    border-radius: 8px;
+}

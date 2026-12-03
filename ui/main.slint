@@ -1,0 +1,1347 @@
+// JEye - 主窗口
+
+import {
+    Btn, ScrollBox, HeaderCell, CellText, ProcSelector, TabBar, MetricCard, PanelBox,
+    ProcItem, ClassRowItem, ArrayRowItem, AllocRowItem, ThreadRowItem, LabelItem
+} from "widgets.slint";
+
+export struct CpuThreadRow {
+    name: string,
+    pct: string,
+    state: string,
+    top: string,
+}
+
+export component MainWindow inherits Window {
+    title: root.win-title;
+    icon: @image-url("../app.png");
+    width: 1120px;
+    height: 780px;
+    background: #12151c;
+    default-font-family: "Microsoft YaHei";
+    default-font-size: 12px;
+
+    // ---- 状态 ----
+    // 窗口标题（带本进程自身的 CPU / 内存占用，由 Rust 侧每秒刷新）
+    in-out property <string> win-title: "JEye";
+    in-out property <string> jdk-bin: "";
+    in-out property <int> interval-ms: 1000;
+    in property <string> proc-label: "(无)";
+    in-out property <int> proc-index: -1;
+    in property <int> jvm-args-len: 0;
+    in property <string> pid-text: "-";
+    in-out property <string> status: "就绪";
+
+    in-out property <int> tab: 0;
+    in property <[string]> tab-titles: ["实时监控", "类占用", "分配热点", "线程分析", "CPU时间线", "GC分析"];
+
+    in property <[ProcItem]> procs;
+    in property <string> jvm-args;
+
+    in property <string> heap-text: "-";
+    in property <string> old-text: "-";
+    in property <string> meta-text: "-";
+    in property <string> fgc-text: "-";
+    in property <string> jvm-cpu-text: "-";
+
+    // ---- CPU 时间线 ----
+    in property <string> cpu-line;
+    in property <string> cpu-fill;
+    in property <float> cpu-sel-x: 0;
+    in property <float> cpu-sel-y: 0;
+    in property <bool> cpu-sel-visible: false;
+    in property <[LabelItem]> cpu-labels;
+    in property <[CpuThreadRow]> cpu-rows;
+    in property <string> cpu-grid;
+    in property <string> cpu-heap-line: "";
+    in property <[LabelItem]> cpu-heap-labels;
+    in property <string> cpu-heap-unit: "M";
+    in property <string> cpu-info: "";
+    in property <int> cpu-count: 0;
+    in property <bool> cpu-recording: false;
+    in property <string> ygc-line: "";
+    in property <string> fgc-line: "";
+    in property <string> gct-line: "";
+
+    // ---- GC 分析 ----
+    in property <string> gc-ygc-text: "-";
+    in property <string> gc-fgc-text: "-";
+    in property <string> gc-view-summary: "选择进程后自动读取堆状态";
+    in property <string> gc-view-detail: "点击「采样 GC 活动」可统计最近 2 秒的 GC 次数、暂停时间和触发原因。";
+    in property <string> gc-view-time: "";
+    in property <bool> gc-view-busy: false;
+
+    in property <string> chart-grid;
+    in property <string> chart-heap;
+    in property <string> chart-old;
+    in property <string> chart-meta;
+    in property <string> chart-unit: "MB";
+    in property <[LabelItem]> chart-labels;
+
+    // ---- 网络 ----
+    in property <string> net-down-text: "0 B/s";
+    in property <string> net-up-text: "0 B/s";
+    in property <string> net-total-text: "";
+    in property <string> net-source-text: "整机网卡";
+    in property <string> net-chart-grid;
+    in property <string> net-chart-down;
+    in property <string> net-chart-up;
+    in property <string> net-chart-unit: "KB/s";
+    in property <[LabelItem]> net-chart-labels;
+
+    in property <[ClassRowItem]> class-rows;
+    in property <string> class-time: "";
+    in property <string> sort-label: "按内存";
+    in property <string> array-label: "";
+    in property <bool> array-visible: false;
+    in property <bool> array-busy: false;
+    in property <[ArrayRowItem]> array-rows;
+
+    in property <[AllocRowItem]> alloc-rows;
+    in-out property <int> jfr-sec: 10;
+    in property <bool> jfr-busy: false;
+
+    in property <[ThreadRowItem]> threads;
+    in property <bool> thread-runnable-only: false;
+    in property <bool> has-deadlock: false;
+    in property <string> deadlock-text: "";
+    in property <string> thread-time: "";
+    in property <string> thread-detail: "";
+    // GC 线程详情（原生线程无 Java 栈时的替代信息）
+    in property <string> gc-detail: "";
+    in property <string> thread-detail-title: "点击上方线程查看调用栈";
+
+    // ---- 回调 ----
+    callback refresh-procs();
+    callback select-proc(int);
+    callback bin-changed(string);
+    callback interval-step(int);
+    callback copy-args();
+    callback copy-thread();
+    callback cpu-record();
+    callback cpu-stop();
+    callback cpu-select(float);
+    callback tab-changed(int);
+    callback refresh-class();
+    callback toggle-sort();
+    callback pick-class(string);
+    callback start-jfr();
+    callback jfr-step(int);
+    callback refresh-thread();
+    callback toggle-runnable();
+    callback pick-thread(string);
+    callback refresh-gc();
+    callback sample-gc();
+    callback full-gc();
+    callback heap-dump();
+    callback thread-dump();
+    callback export-csv();
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        // ================= 顶部控制区 =================
+        PanelBox {
+            height: 170px;
+            VerticalLayout {
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 7px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "JDK";
+                        color: #8892a4;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        min-width: 26px;
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1.0;
+                        height: 28px;
+                        background: #161b23;
+                        border-width: 1px;
+                        border-color: #2b323f;
+                        border-radius: 5px;
+
+                        // 没探测到 JDK 时给出灰色提示（声明在输入框下面）
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: "未检测到 JDK，请点击此处填写 JDK bin 目录";
+                            color: #4a5364;
+                            font-size: 11px;
+                            font-family: "Consolas";
+                            vertical-alignment: center;
+                            overflow: elide;
+                            visible: root.jdk-bin == "";
+                        }
+
+                        bin-input := TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: root.jdk-bin;
+                            color: #c8d1e0;
+                            font-size: 11px;
+                            font-family: "Consolas";
+                            vertical-alignment: center;
+                            edited => {
+                                root.jdk-bin = self.text;
+                                root.bin-changed(self.text);
+                            }
+                        }
+                    }
+                    Text {
+                        text: "间隔";
+                        color: #8892a4;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 96px;
+                        height: 28px;
+                        background: #161b23;
+                        border-width: 1px;
+                        border-color: #2b323f;
+                        border-radius: 5px;
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            padding-top: 3px;
+                            padding-bottom: 3px;
+                            spacing: 2px;
+                            Rectangle {
+                                width: 20px;
+                                border-radius: 4px;
+                                background: interval-minus.pressed ? #33507f : (interval-minus.has-hover ? #2a3446 : transparent);
+                                Text {
+                                    text: "-";
+                                    color: #c8d1e0;
+                                    font-size: 14px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                interval-minus := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.interval-step(-200); }
+                                }
+                            }
+                            Text {
+                                text: root.interval-ms + "ms";
+                                color: #c8d1e0;
+                                font-size: 11px;
+                                horizontal-stretch: 1.0;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: 20px;
+                                border-radius: 4px;
+                                background: interval-plus.pressed ? #33507f : (interval-plus.has-hover ? #2a3446 : transparent);
+                                Text {
+                                    text: "+";
+                                    color: #c8d1e0;
+                                    font-size: 14px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                interval-plus := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.interval-step(200); }
+                                }
+                            }
+                        }
+                    }
+                    Btn {
+                        text: "刷新进程";
+                        clicked => { root.refresh-procs(); }
+                    }
+                }
+
+                ProcSelector {
+                    procs: root.procs;
+                    current-label: root.proc-label;
+                    current-index: root.proc-index;
+                    selected(i) => { root.select-proc(i); }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "JVM 参数";
+                        color: #8892a4;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.jvm-args-len + " 字符";
+                        color: #5c6678;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1.0;
+                    }
+                    Btn {
+                        text: "复制";
+                        min-width: 50px;
+                        height: 22px;
+                        enabled: root.jvm-args-len > 0;
+                        clicked => { root.copy-args(); }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1.0;
+                    min-height: 48px;
+                    background: #161b23;
+                    border-width: 1px;
+                    border-color: #2b323f;
+                    border-radius: 5px;
+                    clip: true;
+
+                    ScrollBox {
+                        x: 8px;
+                        y: 5px;
+                        width: parent.width - 16px;
+                        height: parent.height - 10px;
+                        content-height: args-text.preferred-height;
+                        args-text := Text {
+                            width: parent.width;
+                            text: root.jvm-args;
+                            color: #7d8798;
+                            font-size: 11px;
+                            font-family: "Consolas";
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ================= 标签栏 =================
+        TabBar {
+            current <=> root.tab;
+            titles: root.tab-titles;
+            changed(i) => { root.tab-changed(i); }
+        }
+
+        // ================= 内容区 =================
+        Rectangle {
+            vertical-stretch: 1.0;
+            background: transparent;
+            clip: true;
+
+            // ---------- 实时监控 ----------
+            if root.tab == 0 : Rectangle {
+                background: transparent;
+                VerticalLayout {
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        MetricCard { label: "堆内存 已用/上限"; value: root.heap-text; value-color: #5ea0ff; }
+                        MetricCard { label: "老年代 已用/上限"; value: root.old-text; value-color: #f2a849; }
+                        MetricCard { label: "元空间 已用/上限"; value: root.meta-text; value-color: #4fd18b; }
+                        MetricCard { label: "Full GC 次数"; value: root.fgc-text; value-color: #f26161; }
+                        MetricCard { label: "JVM CPU"; value: root.jvm-cpu-text; value-color: #f26161; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        height: 16px;
+                        Rectangle { width: 9px; height: 9px; background: #5ea0ff; border-radius: 2px; }
+                        Text { text: "堆内存"; color: #8892a4; font-size: 11px; vertical-alignment: center; }
+                        Rectangle { width: 9px; height: 9px; background: #f2a849; border-radius: 2px; }
+                        Text { text: "老年代"; color: #8892a4; font-size: 11px; vertical-alignment: center; }
+                        Rectangle { width: 9px; height: 9px; background: #4fd18b; border-radius: 2px; }
+                        Text { text: "元空间"; color: #8892a4; font-size: 11px; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1.0; background: transparent; }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1.0;
+                        min-height: 180px;
+                        background: #1b2029;
+                        border-width: 1px;
+                        border-color: #2b323f;
+                        border-radius: 6px;
+
+                        Text {
+                            x: 56px;
+                            y: 3px;
+                            text: root.chart-unit;
+                            color: #5c6678;
+                            font-size: 10px;
+                        }
+
+                        Rectangle {
+                            x: 0px;
+                            y: 14px;
+                            width: 48px;
+                            height: parent.height - 26px;
+                            background: transparent;
+                            for l in root.chart-labels : Text {
+                                x: 0px;
+                                width: 40px;
+                                y: (parent.height - self.height) * l.frac;
+                                text: l.text;
+                                color: #5c6678;
+                                font-size: 10px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            x: 52px;
+                            y: 14px;
+                            width: parent.width - 64px;
+                            height: parent.height - 26px;
+                            background: transparent;
+                            clip: true;
+
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.chart-grid;
+                                stroke: #232b36;
+                                stroke-width: 1px;
+                            }
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.chart-heap;
+                                stroke: #5ea0ff;
+                                stroke-width: 1.6px;
+                                stroke-line-join: round;
+                            }
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.chart-old;
+                                stroke: #f2a849;
+                                stroke-width: 1.6px;
+                                stroke-line-join: round;
+                            }
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.chart-meta;
+                                stroke: #4fd18b;
+                                stroke-width: 1.6px;
+                                stroke-line-join: round;
+                            }
+                        }
+
+                        Text {
+                            x: 52px;
+                            y: parent.height - 12px;
+                            text: "120 秒前";
+                            color: #5c6678;
+                            font-size: 10px;
+                        }
+                        Text {
+                            x: parent.width - 52px;
+                            y: parent.height - 12px;
+                            width: 40px;
+                            text: "现在";
+                            color: #5c6678;
+                            font-size: 10px;
+                            horizontal-alignment: right;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 14px;
+                        height: 18px;
+                        Text { text: root.ygc-line; color: #5ea0ff; font-size: 11px; vertical-alignment: center; }
+                        Text { text: root.fgc-line; color: #f26161; font-size: 11px; vertical-alignment: center; }
+                        Text { text: root.gct-line; color: #8892a4; font-size: 11px; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1.0; background: transparent; }
+                    }
+
+                    // ================= 网络流量 =================
+                    HorizontalLayout {
+                        spacing: 10px;
+                        MetricCard { label: "下载速率"; value: root.net-down-text; value-color: #56c8d8; }
+                        MetricCard { label: "上传速率"; value: root.net-up-text; value-color: #b07cf0; }
+                        Rectangle { horizontal-stretch: 1.0; background: transparent; }
+                        Text {
+                            text: root.net-total-text;
+                            color: #8892a4;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.net-source-text;
+                            color: #5c6678;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 132px;
+                        background: #1b2029;
+                        border-width: 1px;
+                        border-color: #2b323f;
+                        border-radius: 6px;
+
+                        Text {
+                            x: 56px;
+                            y: 3px;
+                            text: root.net-chart-unit;
+                            color: #5c6678;
+                            font-size: 10px;
+                        }
+
+                        // 图例放在面板右上角，省掉一整行竖向空间
+                        Rectangle { x: parent.width - 128px; y: 5px; width: 9px; height: 9px; background: #56c8d8; border-radius: 2px; }
+                        Text { x: parent.width - 114px; y: 2px; text: "下载"; color: #8892a4; font-size: 10px; }
+                        Rectangle { x: parent.width - 76px; y: 5px; width: 9px; height: 9px; background: #b07cf0; border-radius: 2px; }
+                        Text { x: parent.width - 62px; y: 2px; text: "上传"; color: #8892a4; font-size: 10px; }
+
+                        Rectangle {
+                            x: 0px;
+                            y: 14px;
+                            width: 48px;
+                            height: parent.height - 26px;
+                            background: transparent;
+                            for l in root.net-chart-labels : Text {
+                                x: 0px;
+                                width: 40px;
+                                y: (parent.height - self.height) * l.frac;
+                                text: l.text;
+                                color: #5c6678;
+                                font-size: 10px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            x: 52px;
+                            y: 14px;
+                            width: parent.width - 64px;
+                            height: parent.height - 26px;
+                            background: transparent;
+                            clip: true;
+
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.net-chart-grid;
+                                stroke: #232b36;
+                                stroke-width: 1px;
+                            }
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.net-chart-down;
+                                stroke: #56c8d8;
+                                stroke-width: 1.6px;
+                                stroke-line-join: round;
+                            }
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.net-chart-up;
+                                stroke: #b07cf0;
+                                stroke-width: 1.6px;
+                                stroke-line-join: round;
+                            }
+                        }
+
+                        Text {
+                            x: 52px;
+                            y: parent.height - 12px;
+                            text: "120 秒前";
+                            color: #5c6678;
+                            font-size: 10px;
+                        }
+                        Text {
+                            x: parent.width - 52px;
+                            y: parent.height - 12px;
+                            width: 40px;
+                            text: "现在";
+                            color: #5c6678;
+                            font-size: 10px;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+            }
+
+            // ---------- 类占用 ----------
+            if root.tab == 1 : Rectangle {
+                background: transparent;
+                VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 30px;
+                        Btn { text: "刷新占用"; clicked => { root.refresh-class(); } }
+                        Text { text: root.class-time; color: #8892a4; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1.0; }
+                        Btn { text: root.sort-label; active: true; clicked => { root.toggle-sort(); } }
+                    }
+
+                    Text {
+                        text: "点击数组类（如 int[]）可读取元素内容";
+                        color: #5c6678;
+                        font-size: 11px;
+                    }
+
+                    PanelBox {
+                        vertical-stretch: 1.0;
+                        min-height: 120px;
+                        clip: true;
+                        VerticalLayout {
+                            Rectangle {
+                                height: 26px;
+                                background: #1f2632;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    HeaderCell { text: "实例数"; width: 80px; horizontal-alignment: right; }
+                                    HeaderCell { text: "占用内存"; width: 80px; horizontal-alignment: right; }
+                                    HeaderCell { text: "类名"; horizontal-stretch: 1.0; }
+                                }
+                            }
+                            ScrollBox {
+                                vertical-stretch: 1.0;
+                                content-height: root.class-rows.length * 24px;
+                                VerticalLayout {
+                                    for r in root.class-rows : Rectangle {
+                                        height: 24px;
+                                        background: ct.has-hover && r.clickable ? #222b3a : transparent;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 10px;
+                                            CellText { text: r.instances; width: 80px; horizontal-alignment: right; }
+                                            CellText { text: r.mem; width: 80px; horizontal-alignment: right; color: #f2a849; }
+                                            CellText {
+                                                text: r.name;
+                                                horizontal-stretch: 1.0;
+                                                color: r.clickable ? #5ea0ff : #d7dde8;
+                                            }
+                                        }
+                                        ct := TouchArea {
+                                            mouse-cursor: r.clickable ? pointer : default;
+                                            clicked => { if (r.clickable) { root.pick-class(r.name); } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.array-visible : PanelBox {
+                        min-height: 120px;
+                        max-height: 250px;
+                        vertical-stretch: 0.9;
+                        clip: true;
+                        VerticalLayout {
+                            HorizontalLayout {
+                                height: 26px;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                Text {
+                                    text: "数组内容：" + root.array-label;
+                                    color: #5ea0ff;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.array-busy ? "处理中..." : root.array-rows.length + " 个对象";
+                                    color: root.array-busy ? #f2a849 : #5c6678;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1.0;
+                                }
+                            }
+                            Rectangle {
+                                height: 24px;
+                                background: #1f2632;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    HeaderCell { text: "对象ID"; width: 120px; }
+                                    HeaderCell { text: "长度"; width: 60px; horizontal-alignment: right; }
+                                    HeaderCell { text: "元素值（前 24 个）"; horizontal-stretch: 1.0; }
+                                }
+                            }
+                            ScrollBox {
+                                vertical-stretch: 1.0;
+                                content-height: root.array-rows.length * 22px;
+                                VerticalLayout {
+                                    for a in root.array-rows : Rectangle {
+                                        height: 22px;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 10px;
+                                            CellText { text: a.id; width: 120px; color: #8892a4; }
+                                            CellText { text: a.len; width: 60px; horizontal-alignment: right; }
+                                            CellText { text: a.values; horizontal-stretch: 1.0; color: #4fd18b; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- 分配热点 ----------
+            if root.tab == 2 : Rectangle {
+                background: transparent;
+                VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 30px;
+                        Text { text: "采样时长"; color: #8892a4; font-size: 11px; vertical-alignment: center; }
+                        Rectangle {
+                            width: 88px;
+                            height: 28px;
+                            background: #161b23;
+                            border-width: 1px;
+                            border-color: #2b323f;
+                            border-radius: 5px;
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
+                                padding-top: 3px;
+                                padding-bottom: 3px;
+                                spacing: 2px;
+                                Rectangle {
+                                    width: 20px;
+                                    border-radius: 4px;
+                                    background: jfr-minus.pressed ? #33507f : (jfr-minus.has-hover ? #2a3446 : transparent);
+                                    Text {
+                                        text: "-";
+                                        color: #c8d1e0;
+                                        font-size: 14px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    jfr-minus := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.jfr-step(-1); }
+                                    }
+                                }
+                                Text {
+                                    text: root.jfr-sec + "s";
+                                    color: #c8d1e0;
+                                    font-size: 11px;
+                                    horizontal-stretch: 1.0;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    width: 20px;
+                                    border-radius: 4px;
+                                    background: jfr-plus.pressed ? #33507f : (jfr-plus.has-hover ? #2a3446 : transparent);
+                                    Text {
+                                        text: "+";
+                                        color: #c8d1e0;
+                                        font-size: 14px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    jfr-plus := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.jfr-step(1); }
+                                    }
+                                }
+                            }
+                        }
+                        Btn {
+                            text: root.jfr-busy ? "采样中..." : "开始采样";
+                            primary: true;
+                            enabled: !root.jfr-busy;
+                            clicked => { root.start-jfr(); }
+                        }
+                        Text {
+                            text: "采样期间目标 JVM 有少量开销";
+                            color: #5c6678;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1.0;
+                        }
+                    }
+
+                    PanelBox {
+                        vertical-stretch: 1.0;
+                        clip: true;
+                        VerticalLayout {
+                            Rectangle {
+                                height: 26px;
+                                background: #1f2632;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    HeaderCell { text: "#"; width: 44px; }
+                                    HeaderCell { text: "分配内存"; width: 92px; horizontal-alignment: right; }
+                                    HeaderCell { text: "方法（分配来源栈顶）"; horizontal-stretch: 1.0; }
+                                }
+                            }
+                            ScrollBox {
+                                vertical-stretch: 1.0;
+                                content-height: root.alloc-rows.length * 24px;
+                                VerticalLayout {
+                                    for r in root.alloc-rows : Rectangle {
+                                        height: 24px;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 10px;
+                                            CellText { text: r.idx; width: 44px; color: #8892a4; }
+                                            CellText { text: r.mem; width: 92px; horizontal-alignment: right; color: #f2a849; }
+                                            CellText { text: r.name; horizontal-stretch: 1.0; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- 线程分析 ----------
+            if root.tab == 3 : Rectangle {
+                background: transparent;
+                VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 30px;
+                        Btn { text: "抓取线程快照"; clicked => { root.refresh-thread(); } }
+                        Btn {
+                            text: root.thread-runnable-only ? "查看全部" : "仅看运行";
+                            active: root.thread-runnable-only;
+                            clicked => { root.toggle-runnable(); }
+                        }
+                        Text { text: root.thread-time; color: #8892a4; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1.0; }
+                    }
+
+                    if root.has-deadlock : Rectangle {
+                        height: 46px;
+                        background: #2a1a1c;
+                        border-width: 1px;
+                        border-color: #6b2a2a;
+                        border-radius: 5px;
+                        Text {
+                            x: 10px;
+                            y: 6px;
+                            width: parent.width - 20px;
+                            height: parent.height - 12px;
+                            text: root.deadlock-text;
+                            color: #f26161;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    PanelBox {
+                        vertical-stretch: 1.0;
+                        clip: true;
+                        VerticalLayout {
+                            Rectangle {
+                                height: 26px;
+                                background: #1f2632;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    HeaderCell { text: "状态"; width: 92px; }
+                                    HeaderCell { text: "CPU%"; width: 62px; horizontal-alignment: right; }
+                                    HeaderCell { text: "CPU(ms)"; width: 72px; horizontal-alignment: right; }
+                                    HeaderCell { text: "线程名"; horizontal-stretch: 1.0; }
+                                }
+                            }
+                            ScrollBox {
+                                vertical-stretch: 1.0;
+                                content-height: root.threads.length * 22px;
+                                VerticalLayout {
+                                    for t in root.threads : Rectangle {
+                                        height: 22px;
+                                        background: tta.has-hover ? #7a2f2f : (t.selected ? #263449 : transparent);
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 8px;
+                                            CellText { text: t.state; width: 92px; color: t.state-color; }
+                                            CellText { text: t.cpu-percent; width: 62px; horizontal-alignment: right; color: #f2a849; }
+                                            CellText { text: t.cpu; width: 72px; horizontal-alignment: right; color: #8892a4; }
+                                            CellText { text: t.name; horizontal-stretch: 1.0; }
+                                        }
+                                        tta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.pick-thread(t.name);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "调用栈：" + root.thread-detail-title;
+                            color: #8892a4;
+                            font-size: 11px;
+                            horizontal-stretch: 1.0;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Btn {
+                            text: "复制调用栈";
+                            min-width: 82px;
+                            height: 22px;
+                            enabled: root.thread-detail != "";
+                            clicked => { root.copy-thread(); }
+                        }
+                    }
+
+                    PanelBox {
+                        vertical-stretch: 1.2;
+                        clip: true;
+                        ScrollBox {
+                            x: 8px;
+                            y: 6px;
+                            width: parent.width - 16px;
+                            height: parent.height - 12px;
+                            content-height: stack-measure.preferred-height;
+                            // 不可见的 Text，用来量出整段调用栈的高度
+                            stack-measure := Text {
+                                width: parent.width;
+                                text: root.thread-detail;
+                                font-size: 11px;
+                                font-family: "Consolas";
+                                wrap: word-wrap;
+                                visible: false;
+                            }
+                            // 只读输入框：可用鼠标拖选文本，Ctrl+C 复制
+                            stack-input := TextInput {
+                                width: parent.width;
+                                height: stack-measure.preferred-height + 4px;
+                                text: root.thread-detail;
+                                read-only: true;
+                                single-line: false;
+                                wrap: word-wrap;
+                                color: #a8b3c4;
+                                font-size: 11px;
+                                font-family: "Consolas";
+                                selection-background-color: #2f6fd0;
+                                selection-foreground-color: #ffffff;
+                            }
+                        }
+                    }
+                    if root.gc-detail != "" : PanelBox {
+                        height: 178px;
+                        clip: true;
+                        ScrollBox {
+                            x: 8px;
+                            y: 6px;
+                            width: parent.width - 16px;
+                            height: parent.height - 12px;
+                            content-height: gc-measure.preferred-height;
+                            gc-measure := Text {
+                                width: parent.width;
+                                text: root.gc-detail;
+                                font-size: 11px;
+                                font-family: "Consolas";
+                                wrap: word-wrap;
+                                visible: false;
+                            }
+                            gc-input := TextInput {
+                                width: parent.width;
+                                height: gc-measure.preferred-height + 4px;
+                                text: root.gc-detail;
+                                read-only: true;
+                                single-line: false;
+                                wrap: word-wrap;
+                                color: #a8b3c4;
+                                font-size: 11px;
+                                font-family: "Consolas";
+                                selection-background-color: #2f6fd0;
+                                selection-foreground-color: #ffffff;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- CPU 时间线 ----------
+            if root.tab == 4 : Rectangle {
+                background: transparent;
+                VerticalLayout {
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Btn {
+                            text: "开始记录";
+                            primary: true;
+                            enabled: !root.cpu-recording;
+                            clicked => { root.cpu-record(); }
+                        }
+                        Btn {
+                            text: "关闭";
+                            enabled: root.cpu-recording;
+                            clicked => { root.cpu-stop(); }
+                        }
+                        Text {
+                            text: root.cpu-info;
+                            color: #8892a4;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1.0;
+                            overflow: elide;
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1.0;
+                        background: #1b2029;
+                        border-width: 1px;
+                        border-color: #2b323f;
+                        border-radius: 6px;
+
+                        Text { x: 56px; y: 3px; text: "CPU %"; color: #5c6678; font-size: 10px; }
+                        Text {
+                            x: parent.width - 96px;
+                            y: 3px;
+                            width: 44px;
+                            text: "堆 " + root.cpu-heap-unit;
+                            color: #5c6678;
+                            font-size: 10px;
+                            horizontal-alignment: right;
+                        }
+
+                        Rectangle {
+                            x: 0px;
+                            y: 14px;
+                            width: 48px;
+                            height: parent.height - 26px;
+                            background: transparent;
+                            for l in root.cpu-labels : Text {
+                                x: 0px;
+                                width: 40px;
+                                y: (parent.height - self.height) * l.frac;
+                                text: l.text;
+                                color: #5c6678;
+                                font-size: 10px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            x: parent.width - 52px;
+                            y: 14px;
+                            width: 48px;
+                            height: parent.height - 26px;
+                            background: transparent;
+                            for l in root.cpu-heap-labels : Text {
+                                x: 0px;
+                                width: 44px;
+                                y: (parent.height - self.height) * l.frac;
+                                text: l.text;
+                                color: #5c6678;
+                                font-size: 10px;
+                                horizontal-alignment: left;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            x: 52px;
+                            y: 14px;
+                            width: parent.width - 112px;
+                            height: parent.height - 26px;
+                            background: transparent;
+                            clip: true;
+
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.cpu-grid;
+                                stroke: #232b36;
+                                stroke-width: 1px;
+                            }
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.cpu-fill;
+                                fill: #4a3a1c;
+                            }
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.cpu-line;
+                                stroke: #f2c06a;
+                                stroke-width: 1.6px;
+                            }
+                            Path {
+                                width: parent.width;
+                                height: parent.height;
+                                viewbox-x: 0;
+                                viewbox-y: 0;
+                                viewbox-width: 1000;
+                                viewbox-height: 1000;
+                                fit: fill;
+                                commands: root.cpu-heap-line;
+                                stroke: #6fd0b0;
+                                stroke-width: 1.6px;
+                            }
+                            if root.cpu-sel-visible : Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 4px;
+                                background: #ffffff;
+                                border-width: 1px;
+                                border-color: #f2a849;
+                                x: root.cpu-sel-x * parent.width - 3.5px;
+                                y: root.cpu-sel-y * parent.height - 3.5px;
+                            }
+                            cta := TouchArea {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: parent.height;
+                                clicked => { root.cpu-select(cta.mouse-x / parent.width); }
+                            }
+                        }
+                    }
+
+                    PanelBox {
+                        height: 176px;
+                        clip: true;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 4px;
+                            Text {
+                                text: "选中时刻的线程明细";
+                                color: #5ea0ff;
+                                font-size: 12px;
+                                font-weight: 700;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                HeaderCell { text: "线程名"; width: 230px; }
+                                HeaderCell { text: "CPU%"; width: 66px; horizontal-alignment: right; }
+                                HeaderCell { text: "状态"; width: 88px; }
+                                HeaderCell { text: "热点方法"; horizontal-stretch: 1.0; }
+                            }
+                            ScrollBox {
+                                vertical-stretch: 1.0;
+                                content-height: root.cpu-rows.length * 20px + 6px;
+                                VerticalLayout {
+                                    padding: 2px;
+                                    spacing: 0px;
+                                    for r in root.cpu-rows : HorizontalLayout {
+                                        height: 20px;
+                                        spacing: 8px;
+                                        CellText { text: r.name; width: 230px; }
+                                        CellText { text: r.pct; width: 66px; horizontal-alignment: right; color: #f2a849; }
+                                        CellText { text: r.state; width: 88px; color: #7d8798; }
+                                        CellText {
+                                            text: r.top;
+                                            horizontal-stretch: 1.0;
+                                            color: #7d8798;
+                                            font-family: "Consolas";
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------- GC 分析 ----------
+            if root.tab == 5 : Rectangle {
+                background: transparent;
+                VerticalLayout {
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 30px;
+                        Btn {
+                            text: "刷新状态";
+                            enabled: !root.gc-view-busy;
+                            clicked => { root.refresh-gc(); }
+                        }
+                        Btn {
+                            text: root.gc-view-busy ? "采样中..." : "采样 GC 活动";
+                            primary: true;
+                            enabled: !root.gc-view-busy;
+                            clicked => { root.sample-gc(); }
+                        }
+                        Text {
+                            text: root.gc-view-time;
+                            color: #8892a4;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1.0;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        MetricCard { label: "堆内存 已用/上限"; value: root.heap-text; value-color: #5ea0ff; }
+                        MetricCard { label: "老年代 已用/上限"; value: root.old-text; value-color: #f2a849; }
+                        MetricCard { label: "元空间 已用/上限"; value: root.meta-text; value-color: #4fd18b; }
+                        MetricCard { label: "Young GC 次数/耗时"; value: root.gc-ygc-text; value-color: #5ea0ff; }
+                        MetricCard { label: "Full GC 次数/耗时"; value: root.gc-fgc-text; value-color: #f26161; }
+                    }
+
+                    PanelBox {
+                        height: 82px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 5px;
+                            Text { text: "诊断结论"; color: #5ea0ff; font-size: 11px; font-weight: 700; }
+                            Text {
+                                text: root.gc-view-summary;
+                                color: #c8d1e0;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                vertical-stretch: 1.0;
+                            }
+                        }
+                    }
+
+                    PanelBox {
+                        vertical-stretch: 1.0;
+                        clip: true;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            Text { text: "堆详情 / GC 活动"; color: #5ea0ff; font-size: 11px; font-weight: 700; }
+                            ScrollBox {
+                                vertical-stretch: 1.0;
+                                content-height: gc-view-measure.preferred-height;
+                                gc-view-measure := Text {
+                                    width: parent.width;
+                                    text: root.gc-view-detail;
+                                    font-size: 11px;
+                                    font-family: "Consolas";
+                                    wrap: word-wrap;
+                                    visible: false;
+                                }
+                                TextInput {
+                                    width: parent.width;
+                                    height: gc-view-measure.preferred-height + 4px;
+                                    text: root.gc-view-detail;
+                                    read-only: true;
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    color: #a8b3c4;
+                                    font-size: 11px;
+                                    font-family: "Consolas";
+                                    selection-background-color: #2f6fd0;
+                                    selection-foreground-color: #ffffff;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ================= 底部操作栏 =================
+        Rectangle {
+            height: 58px;
+            background: transparent;
+            VerticalLayout {
+                spacing: 5px;
+                HorizontalLayout {
+                    spacing: 7px;
+                    Btn { text: "触发 Full GC"; clicked => { root.full-gc(); } }
+                    Btn { text: "堆转储"; clicked => { root.heap-dump(); } }
+                    Btn { text: "线程转储"; clicked => { root.thread-dump(); } }
+                    Btn { text: "导出 CSV"; clicked => { root.export-csv(); } }
+                    Rectangle { horizontal-stretch: 1.0; background: transparent; }
+                }
+                Text {
+                    text: root.status;
+                    color: #8892a4;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

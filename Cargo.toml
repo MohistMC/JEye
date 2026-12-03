@@ -1,0 +1,28 @@
+[package]
+name = "jeye"
+version = "1.0.0"
+edition = "2021"
+
+[features]
+default = ["software-render"]
+# 纯 CPU 渲染（softbuffer），不依赖显卡 / OpenGL，VPS 上首选
+software-render = ["slint/renderer-software"]
+# GPU 渲染（femtovg / OpenGL），有显卡的桌面机器想要更好画质时用：
+#   cargo build --release --no-default-features --features gpu-render
+gpu-render = ["slint/renderer-femtovg"]
+snapshot = ["slint/renderer-software", "dep:i-slint-core"]
+
+[dependencies]
+slint = { version = "=1.18.1", default-features = false, features = ["backend-winit", "std", "compat-1-2"] }
+encoding_rs = "0.8"
+i-slint-core = { version = "=1.18.1", optional = true }
+
+[build-dependencies]
+slint-build = "=1.18.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

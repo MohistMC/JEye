@@ -1,0 +1,24 @@
+# Rust 构建产物
+/target/
+**/*.rs.bk
+
+# build.rs 生成 / 备份
+icon.res
+/build/
+
+# 打包输出
+/dist/
+*.exe
+*.pdb
+
+# IDE
+.idea/
+.vscode/
+
+# WorkBuddy 工作区数据
+.workbuddy/
+
+# 系统杂项
+Thumbs.db
+Desktop.ini
+.DS_Store
